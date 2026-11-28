@@ -1,22 +1,22 @@
 # SpeakThat + ADHD Bionic Reader Suite — Project Knowledge & Conversation Log
 
 **Workspace:** `E:\Speak-That-Windows`  
-**Release:** `v0.2.0` (100% Pure Rust + Native ONNX Runtime, zero Python dependency)  
-**Last Updated:** 2026-11-28  
+**Release:** `v0.2.1` (100% Pure Rust + Native ONNX Runtime, zero Python dependency, Inno Setup installer)  
+**Last Updated:** 2026-11-29  
 
 ---
 
 ## 1. Project Overview
 
-**SpeakThat + ADHD Bionic Reader Suite (v0.2.0)** is a unified, 100% offline-capable Windows accessibility and reading assistant built in pure **Rust** (`speakthat.exe`) alongside **cross-browser extensions** (Chromium & Firefox).
+**SpeakThat + ADHD Bionic Reader Suite (v0.2.1)** is a unified, 100% offline-capable Windows accessibility and reading assistant built in pure **Rust** (`speakthat.exe`) alongside **cross-browser extensions** (Chromium & Firefox).
 
 ### Core Pillars
 1. **Pure-Rust Offline Neural Text-to-Speech (Paradee 8M):**
    - Uses the bundled 8.5 MB quantized ONNX model (`models/paradee_int8.onnx` or `speak_that/model/paradee_int8.onnx`) directly via `ort` (`load-dynamic` + `onnxruntime.dll`) and `rodio` 24 kHz WASAPI audio output (`src/audio/tts.rs`), with embedded compressed US + GB Misaki English G2P lexicons (`assets/misaki_us.tsv.gz`, `assets/misaki_gb.tsv.gz`, `src/audio/g2p.rs`). Zero Python / `.venv` runtime dependencies.
    - Reads highlighted text from any Windows application via global hotkeys (`Ctrl + Space` or `Mouse 4 (Back)`) and stops immediately via `Ctrl + Shift + X`.
 2. **On-Demand Offline Speech-to-Text (NVIDIA Parakeet-TDT 0.6B v3):**
-   - Optional ~670 MB model downloaded on demand from Hugging Face CDN with live progress tracking (`src/downloader/mod.rs` & `src/ui/dashboard.rs`).
-   - Designed for Push-to-Talk dictation (`MouseSide1(Back)` hold or keyboard chord).
+   - Optional ~600 MB INT8 ONNX model downloaded on demand from Hugging Face CDN with live progress tracking (`src/downloader/mod.rs` & `src/ui/dashboard.rs`).
+   - Bound to Push-to-Talk dictation (`Ctrl + Shift + D` or `Mouse 5 (Forward)` click toggle with `0 ms` default hold).
 3. **Native Windows Bionic Reading & Distraction-Free Reader View:**
    - In-place Unicode bionic text transformation (`Alt + B`) via `src/bionic/engine.rs` and `src/input/injector.rs`.
    - Native `egui` Reader View window (`Alt + R`, `src/ui/reader_view.rs`) supporting Dark, OLED Black, Sepia, and Light themes, font scaling, bionic toggling, and TTS playback.
@@ -81,21 +81,24 @@ During this project, the assistant utilized the following workspace tools and en
 
 ```text
 E:\Speak-That-Windows\
-├── Cargo.toml                  # Rust dependencies (windows 0.58, tokio, reqwest, serde, eframe 0.27, tracing)
-├── .gitignore                  # Ignores target/, *.pdb, *.onnx.part, packaged zips/extensions
-├── main.py                     # Legacy/reference Python entry point
-├── speak_that/                 # Python Paradee 8M engine & bundled ONNX model (paradee_int8.onnx)
+├── Cargo.toml                  # Rust dependencies (windows 0.58, ort, rodio, tokio, reqwest, serde, eframe 0.27)
+├── .gitignore                  # Ignores target/, dist/, *.zip, *.pdb, *.onnx.part
+├── main.py                     # Legacy/reference Python entry point (not used at runtime)
+├── speak_that/                 # Reference assets & bundled ONNX model (paradee_int8.onnx)
+├── assets/                     # Embedded Misaki US/GB lexicons & Paradee vocab config
+├── installer/
+│   └── SpeakThat.iss           # User-level Inno Setup 6 installer script (SpeakThat-Setup-v0.2.1.exe)
 ├── ADHD_Bionic-Reader/         # Browser extensions
 │   ├── ADHD_Bionic-Reader Extantion Unpacked Loader/   # Chromium (Chrome/Edge/Brave/Opera)
 │   └── extension_firefox/                              # Firefox
-├── docs/designs/               # Unified suite architecture & EGM review reports
+├── docs/designs/               # Unified suite architecture, v0.2.1 daemon spec & EGM review reports
 └── src/                        # Native Rust client
-    ├── main.rs                 # Entry point, Tokio runtime, hotkey event loop, eframe dashboard launch
-    ├── config.rs               # AppConfig persistence (AppData\Local\SpeakThat\config.json)
+    ├── main.rs                 # Entry point, single-instance mutex, Tokio runtime, hotkey loop, eframe dashboard
+    ├── config.rs               # AppConfig persistence & HKCU Windows auto-start registry sync
     ├── audio/
     │   ├── mod.rs
-    │   ├── tts.rs              # Paradee 8M IPC manager
-    │   ├── tts_worker.py       # Python IPC worker wrapping speak_that.engine.TTSEngine
+    │   ├── g2p.rs              # Native Misaki US/GB G2P lexicon + LTS + <= 512 token chunking
+    │   ├── tts.rs              # Pure-Rust Paradee 8M ONNX + rodio 24 kHz TTS playback engine
     │   ├── stt.rs              # STT engine state/controller
     │   └── mic.rs              # Push-to-Talk & audio ducking manager
     ├── bionic/
@@ -115,9 +118,9 @@ E:\Speak-That-Windows\
     └── ui/
         ├── mod.rs
         ├── dashboard.rs        # egui Settings Dashboard (Shortcuts, Voice, Bionic, Dictation, Browsers)
-        ├── reader_view.rs      # Native egui Distraction-Free Reader window (Alt+R)
-        ├── hud.rs              # FloatingPillHud struct (available for HUD integration)
-        ├── tray.rs             # Win32 Shell_NotifyIconW system tray & context menu
+        ├── reader_view.rs      # Native egui Distraction-Free Reader secondary viewport (Alt+R)
+        ├── hud.rs              # FloatingPillHud native Win32 topmost non-activating cursor pill
+        ├── tray.rs             # Win32 Shell_NotifyIconW system tray, context menu & IPC handlers
         └── browser_detect.rs   # Installed browser & extension path detector
 ```
 
@@ -142,8 +145,8 @@ E:\Speak-That-Windows\
 
 ## 7. Known Gaps & Next Milestones
 - **`stt.rs` & `mic.rs` Inference/Audio Capture:** `stt.rs` currently manages status and model path alongside `ModelDownloader`, while actual live microphone capture (`mic.rs`) and ONNX Runtime (`ort`) inference for `parakeet-tdt-0.6b-v3.onnx` remain to be wired.
-- **`FloatingPillHud` Integration:** `src/ui/hud.rs` is implemented and ready to be wired into live `TtsEngine` playback state updates as an active overlay/viewport.
-- **Tray Re-open / Multi-Viewport Behavior:** Right-click tray `IDM_OPEN_DASHBOARD` and `Alt+R` (`ReaderViewWindow`) can be unified under `eframe`'s viewport system (`ctx.show_viewport_immediate`) so multiple windows never conflict with `winit`'s single-event-loop-per-process rule on Windows.
+- *(Completed in v0.2.1)* **`FloatingPillHud` Integration:** Implemented in `src/ui/hud.rs` as a native Win32 topmost non-activating cursor pill wired to `TtsEngine`.
+- *(Completed in v0.2.1)* **Tray Re-open / Multi-Viewport Behavior:** Implemented close-to-tray, `WM_SHOW_DASHBOARD`, `WM_TRAY_SHUTDOWN`, hidden-window `WM_CLOSE` wake on `IDM_EXIT`, and secondary `speakthat_reader` immediate viewport (`Alt+R`).
 
 ---
 
@@ -352,4 +355,13 @@ Every user instruction from this conversation and the exact actions performed in
   - Fixed close-to-tray (`CancelClose` + `Visible(false)`) and native Win32 Dashboard restore (`FindWindowW` + `ShowWindow` + `SetForegroundWindow`), and fixed `src/ui/tray.rs` (`TPM_RETURNCMD` + embedded `favicon.ico` icon).
   - Updated **Mouse 4** to toggle TTS start/stop (`tts.is_playing()`) and **Mouse 5** default hold to `0 ms` for instant STT dictation toggle (`src/config.rs`, `src/main.rs`).
   - Implemented `FloatingPillHud` (`src/ui/hud.rs`) as a native Win32 topmost non-activating rounded pill beside the cursor/selection with Play/Pause, red Stop button, and live sentence text, plus secondary `speakthat_reader` viewport (`src/ui/reader_view.rs`).
-  - Polished `src/ui/dashboard.rs` (`860x560` default above taskbar, pinned footer Save panel, uniform Voice sliders + `⏹ Stop` button, full-width Browsers cards with `Copy Path` & `Open Extensions Page`), passed `cargo test` (8/8), verified live in isolated `%TEMP%`, and published `v0.2.1` (`dist\SpeakThat-v0.2.1-win64.zip`).
+  - Polished `src/ui/dashboard.rs` (`860x560` default above taskbar, pinned footer Save panel, uniform Voice sliders + `⏹ Stop` button, full-width Browsers cards with `Copy Path` & `Open Extensions Page`), passed `cargo test`, verified live in isolated `%TEMP%`, and staged `v0.2.1` (`0b670e3`).
+
+### Turn 30 (`2026-11-28T18:36:00Z`)
+* **User Instruction:**
+  > `Upgrade SpeakThat in E:\Speak-That-Windows to behave like an always-on Windows desktop app (like IDM): single-instance lock, silent boot into System Tray (--minimized), Windows auto-start registry toggle, and a standard Windows installer (SpeakThat-Setup-v0.2.1.exe), then publish GitHub Release v0.2.1.`
+* **What Was Done:**
+  - **Phase 0 (EGM Spec & Audit):** Authored [docs/designs/v0.2.1_daemon_and_installer.md](docs/designs/v0.2.1_daemon_and_installer.md), ran EGM Goldfish audits (`egm-implementation-readiness` & `egm-codebase-details`), and resolved all blockers/majors prior to implementation (zero unresolved blockers in Round 2).
+  - **Phase 1 (Single-Instance Lock):** Enabled `"Win32_System_Threading"` and `"Win32_Security"` in `Cargo.toml`; acquired `Local\SpeakThat_SingleInstance_Mutex` (`SingleInstanceGuard` RAII handle) via `CreateMutexW` before `init_logging()` in `src/main.rs`. Duplicate launches call `AllowSetForegroundWindow(ASFW_ANY)` and post `WM_SHOW_DASHBOARD` (`0x8000 + 101`) to `SpeakThatTrayWindow`, exiting immediately without opening duplicate processes or truncating logs. Exported `WM_TRAY_SHUTDOWN` (`0x8000 + 103`), relocated `WM_TRAY_CLEANUP_EXIT` to `0x8000 + 102`, handled `WM_CLOSE` in `tray_wnd_proc`, and updated `IDM_EXIT` in `src/main.rs` to post `WM_CLOSE` to `"SpeakThat Settings Dashboard"` so hidden/minimized daemons exit cleanly.
+  - **Phase 2 (Silent Startup & Auto-Start):** Added `start_with_windows: bool` (`#[serde(default = "default_true")]`), `AppConfig::is_windows_autostart_enabled()`, and `AppConfig::sync_windows_autostart(bool)` managing `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SpeakThat` (`"<exe>" --minimized`) in `src/config.rs`. Added `--minimized` / `--background` detection (`should_start_minimized`) in `src/main.rs` with off-screen frame-1 hide + restore reposition (`[-32000.0, -32000.0]` -> `Visible(false)` -> `(200.0, 110.0)` on restore) to bypass `eframe 0.27`'s unconditional `post_rendering` `set_visible(true)`. Added the live-synced Windows auto-start checkbox in `src/ui/dashboard.rs` (`Startup & Background`). Passed `cargo test` (11/11).
+  - **Phase 3 & 4 (Live Verify & Inno Setup Installer):** Built `target\release\speakthat.exe`, refreshed `dist\SpeakThat-v0.2.1-win64\`, verified `--minimized` boot (0 console, hidden dashboard, Mouse 4 TTS start/stop + HUD, second-instance focus handoff, `WM_TRAY_SHUTDOWN` clean exit), created `installer/SpeakThat.iss` (`PrivilegesRequired=lowest`, `CloseRunningSpeakThat` via `WM_TRAY_SHUTDOWN` in `InitializeSetup`/`InitializeUninstall`, `autostart` task + unconditional Run value uninstall cleanup, `lzma2/max`), and compiled `dist\SpeakThat-Setup-v0.2.1.exe` + `dist\SpeakThat-v0.2.1-win64.zip` with zero Python files.

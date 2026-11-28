@@ -2,8 +2,21 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+};
 
 use crate::input::chord::{InputChord, ModifierKey, TriggerMode, TriggerSource};
+
+const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("SpeakThat");
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -12,6 +25,8 @@ pub struct AppConfig {
     pub bionic: BionicSettings,
     pub shortcuts: ShortcutConfig,
     pub process_blacklist: Vec<String>,
+    #[serde(default = "default_true")]
+    pub start_with_windows: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +214,7 @@ impl Default for AppConfig {
                 "blender.exe".into(),
                 "acad.exe".into(),
             ],
+            start_with_windows: true,
         }
     }
 }
@@ -214,7 +230,9 @@ impl AppConfig {
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
                 if let Ok(config) = serde_json::from_str::<Self>(&content) {
-                    if !content.contains("\"stop_speaking\"") {
+                    if !content.contains("\"stop_speaking\"")
+                        || !content.contains("\"start_with_windows\"")
+                    {
                         let _ = config.save();
                     }
                     return config;
@@ -234,5 +252,91 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         fs::write(path, json).map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Checks whether the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SpeakThat` entry exists.
+    pub fn is_windows_autostart_enabled() -> bool {
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey)
+                != ERROR_SUCCESS
+            {
+                return false;
+            }
+            let exists = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, None)
+                == ERROR_SUCCESS;
+            let _ = RegCloseKey(hkey);
+            exists
+        }
+    }
+
+    /// Creates or deletes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SpeakThat` for `--minimized`.
+    pub fn sync_windows_autostart(enabled: bool) -> Result<(), String> {
+        unsafe {
+            if enabled {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+                let cmd = format!("\"{}\" --minimized", exe.display());
+                let utf16: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+                let bytes: Vec<u8> = utf16.iter().flat_map(|u| u.to_le_bytes()).collect();
+
+                let mut hkey = HKEY::default();
+                let open_err = RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    RUN_SUBKEY,
+                    0,
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut hkey,
+                    None,
+                );
+                if open_err != ERROR_SUCCESS {
+                    return Err(format!("RegCreateKeyExW failed with {:?}", open_err));
+                }
+
+                let set_err =
+                    RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(&bytes));
+                let _ = RegCloseKey(hkey);
+                if set_err != ERROR_SUCCESS {
+                    return Err(format!("RegSetValueExW failed with {:?}", set_err));
+                }
+                Ok(())
+            } else {
+                let mut hkey = HKEY::default();
+                let open_err =
+                    RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_SET_VALUE, &mut hkey);
+                if open_err == ERROR_FILE_NOT_FOUND {
+                    return Ok(());
+                }
+                if open_err != ERROR_SUCCESS {
+                    return Err(format!("RegOpenKeyExW failed with {:?}", open_err));
+                }
+
+                let del_err = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+                let _ = RegCloseKey(hkey);
+                if del_err != ERROR_SUCCESS && del_err != ERROR_FILE_NOT_FOUND {
+                    return Err(format!("RegDeleteValueW failed with {:?}", del_err));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_without_start_with_windows_defaults_true() {
+        let mut legacy_val = serde_json::to_value(AppConfig::default()).unwrap();
+        legacy_val
+            .as_object_mut()
+            .unwrap()
+            .remove("start_with_windows");
+        let parsed: AppConfig = serde_json::from_value(legacy_val).unwrap();
+        assert!(parsed.start_with_windows);
     }
 }

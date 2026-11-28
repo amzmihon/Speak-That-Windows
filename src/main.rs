@@ -9,8 +9,13 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use tracing_subscriber::fmt::writer::MakeWriter;
 use windows::core::w;
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
+};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    AllowSetForegroundWindow, FindWindowW, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow,
+    ASFW_ANY, SW_RESTORE, SW_SHOW, WM_CLOSE,
 };
 
 mod audio;
@@ -183,7 +188,9 @@ fn request_show_dashboard(
         if let Ok(hwnd) = FindWindowW(None, w!("SpeakThat Settings Dashboard")) {
             if !hwnd.is_invalid() {
                 let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(hwnd);
             }
         }
@@ -195,7 +202,59 @@ fn request_show_dashboard(
     }
 }
 
+struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn acquire_single_instance_or_activate() -> Option<SingleInstanceGuard> {
+    unsafe {
+        match CreateMutexW(None, false, w!("Local\\SpeakThat_SingleInstance_Mutex")) {
+            Ok(handle) => {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let guard = SingleInstanceGuard(handle);
+                    for _ in 0..10 {
+                        if let Ok(hwnd) = FindWindowW(None, w!("SpeakThatTrayWindow")) {
+                            if !hwnd.is_invalid() {
+                                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                                let _ = PostMessageW(
+                                    hwnd,
+                                    ui::tray::WM_SHOW_DASHBOARD,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                                break;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    drop(guard);
+                    None
+                } else {
+                    Some(SingleInstanceGuard(handle))
+                }
+            }
+            Err(_) => {
+                // Non-fatal fallback: continue with an invalid guard handle (dropped as no-op)
+                Some(SingleInstanceGuard(HANDLE::default()))
+            }
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 0. Enforce single instance before logging/hooks so duplicate launches focus the active daemon
+    let Some(_instance_mutex) = acquire_single_instance_or_activate() else {
+        return Ok(());
+    };
+
     // 1. Initialize logging (console in debug builds, %LOCALAPPDATA%\SpeakThat\speakthat.log in release)
     init_logging();
 
@@ -483,6 +542,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tray_tts.stop();
             ui::TrayManager::cleanup();
             tray_quit_req.store(true, Ordering::SeqCst);
+            unsafe {
+                if let Ok(hwnd) = FindWindowW(None, w!("SpeakThat Settings Dashboard")) {
+                    if !hwnd.is_invalid() {
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
             if let Ok(guard) = tray_ctx.read() {
                 if let Some(ref c) = *guard {
                     c.request_repaint();
@@ -495,10 +561,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Application background services initialized. Launching egui Settings Dashboard on main thread...");
 
     // 10. Run egui Dashboard on the Main Thread with Custom Brand Icon
+    let start_minimized = should_start_minimized(std::env::args());
+    info!(
+        "Startup window visibility: {}",
+        if start_minimized {
+            "minimized (System Tray)"
+        } else {
+            "visible Dashboard"
+        }
+    );
+
     let app_icon = load_app_icon().map(Arc::new);
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([860.0, 560.0])
-        .with_min_inner_size([740.0, 460.0]);
+        .with_min_inner_size([740.0, 460.0])
+        .with_visible(!start_minimized);
+    if start_minimized {
+        // Place offscreen during frame 1 before eframe 0.27 post_rendering() forces set_visible(true)
+        viewport = viewport.with_position([-32000.0, -32000.0]);
+    }
     if let Some(ref icon) = app_icon {
         viewport = viewport.with_icon(Arc::clone(icon));
         info!("Loaded custom SpeakThat brand icon for native window.");
@@ -534,6 +615,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 gui_reader_req,
                 gui_tts,
                 gui_icon,
+                start_minimized,
             ))
         }),
     )
@@ -541,4 +623,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ui::TrayManager::cleanup();
     Ok(())
+}
+
+fn should_start_minimized<I: Iterator<Item = String>>(mut args: I) -> bool {
+    args.any(|a| a == "--minimized" || a == "--background")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_start_minimized;
+
+    #[test]
+    fn startup_flag_parses_minimized_and_background() {
+        assert!(!should_start_minimized(
+            ["speakthat.exe".to_string()].into_iter()
+        ));
+        assert!(should_start_minimized(
+            ["speakthat.exe".to_string(), "--minimized".to_string()].into_iter()
+        ));
+        assert!(should_start_minimized(
+            ["speakthat.exe".to_string(), "--background".to_string()].into_iter()
+        ));
+    }
 }

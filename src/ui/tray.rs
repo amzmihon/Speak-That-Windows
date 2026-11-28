@@ -12,11 +12,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW,
     RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION,
     LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    WM_CLOSE, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 pub const WM_TRAYICON: u32 = 0x8000 + 100; // WM_APP + 100
-const WM_TRAY_CLEANUP_EXIT: u32 = 0x8000 + 101;
+pub const WM_SHOW_DASHBOARD: u32 = 0x8000 + 101; // WM_APP + 101
+const WM_TRAY_CLEANUP_EXIT: u32 = 0x8000 + 102;
+pub const WM_TRAY_SHUTDOWN: u32 = 0x8000 + 103; // WM_APP + 103
 
 pub const IDM_OPEN_DASHBOARD: usize = 1001;
 pub const IDM_TOGGLE_BIONIC: usize = 1002;
@@ -183,6 +185,24 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_SHOW_DASHBOARD {
+        ACTION_CALLBACK.with(|cb_cell| {
+            if let Some(cb) = cb_cell.borrow().as_ref() {
+                cb(IDM_OPEN_DASHBOARD);
+            }
+        });
+        return LRESULT(0);
+    }
+
+    if msg == WM_TRAY_SHUTDOWN || msg == WM_CLOSE {
+        ACTION_CALLBACK.with(|cb_cell| {
+            if let Some(cb) = cb_cell.borrow().as_ref() {
+                cb(IDM_EXIT);
+            }
+        });
+        return LRESULT(0);
+    }
+
     if msg == WM_TRAY_CLEANUP_EXIT {
         GLOBAL_TRAY.with(|cell| {
             *cell.borrow_mut() = None;
@@ -280,5 +300,23 @@ impl TrayManager {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn tray_message_ids_are_distinct() {
+        let ids = [
+            WM_TRAYICON,
+            WM_SHOW_DASHBOARD,
+            WM_TRAY_CLEANUP_EXIT,
+            WM_TRAY_SHUTDOWN,
+        ];
+        let unique: HashSet<u32> = ids.into_iter().collect();
+        assert_eq!(unique.len(), 4);
     }
 }

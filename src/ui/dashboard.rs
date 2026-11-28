@@ -89,6 +89,8 @@ pub struct SettingsDashboard {
     stt_rx: Option<watch::Receiver<DownloadState>>,
     status_message: Option<String>,
     app_icon: Option<Arc<egui::IconData>>,
+    hide_on_first_frame: bool,
+    needs_reposition_on_show: bool,
     // Modal keyboard editor state
     editing_keyboard: Option<EditingShortcut>,
     capturing_live_key: bool,
@@ -176,7 +178,7 @@ impl SettingsDashboard {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        config: AppConfig,
+        mut config: AppConfig,
         shared_shortcuts: Arc<RwLock<ShortcutConfig>>,
         shared_ctx: Arc<RwLock<Option<egui::Context>>>,
         show_dashboard_req: Arc<AtomicBool>,
@@ -184,12 +186,14 @@ impl SettingsDashboard {
         reader_request: Arc<Mutex<Option<String>>>,
         tts: Arc<TtsEngine>,
         app_icon: Option<Arc<egui::IconData>>,
+        start_minimized: bool,
     ) -> Self {
         configure_windows_fonts(&cc.egui_ctx);
         tts.set_egui_ctx(cc.egui_ctx.clone());
         if let Ok(mut guard) = shared_ctx.write() {
             *guard = Some(cc.egui_ctx.clone());
         }
+        config.start_with_windows = AppConfig::is_windows_autostart_enabled();
         let browsers = BrowserDetector::detect_all();
         Self {
             config,
@@ -205,6 +209,8 @@ impl SettingsDashboard {
             stt_rx: None,
             status_message: None,
             app_icon,
+            hide_on_first_frame: start_minimized,
+            needs_reposition_on_show: start_minimized,
             editing_keyboard: None,
             capturing_live_key: false,
             draft_ctrl: true,
@@ -505,8 +511,21 @@ impl eframe::App for SettingsDashboard {
             return;
         }
 
+        // Counteract eframe 0.27's post_rendering() unconditional set_visible(true) on frame 1 when --minimized
+        if self.hide_on_first_frame {
+            self.hide_on_first_frame = false;
+            if !self.show_dashboard_req.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(200.0, 110.0)));
+            }
+        }
+
         // Restore & focus when requested by System Tray or Open Home Dashboard hotkey
         if self.show_dashboard_req.swap(false, Ordering::SeqCst) {
+            if self.needs_reposition_on_show {
+                self.needs_reposition_on_show = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(200.0, 110.0)));
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -744,6 +763,35 @@ impl eframe::App for SettingsDashboard {
                         self.apply_and_save_shortcuts(
                             "Mouse binding updated and saved (active immediately).",
                         );
+                    }
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.subheading("Startup & Background");
+                    if ui
+                        .checkbox(
+                            &mut self.config.start_with_windows,
+                            "Start automatically with Windows (run silently in System Tray)",
+                        )
+                        .changed()
+                    {
+                        match AppConfig::sync_windows_autostart(self.config.start_with_windows) {
+                            Ok(()) => {
+                                let _ = self.config.save();
+                                self.status_message = Some(if self.config.start_with_windows {
+                                    "Windows auto-start enabled (launches silently in System Tray)."
+                                        .to_string()
+                                } else {
+                                    "Windows auto-start disabled.".to_string()
+                                });
+                            }
+                            Err(e) => {
+                                self.config.start_with_windows = !self.config.start_with_windows;
+                                self.status_message =
+                                    Some(format!("Failed to update Windows startup: {e}"));
+                            }
+                        }
                     }
                 }
 
