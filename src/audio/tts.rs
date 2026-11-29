@@ -389,8 +389,9 @@ impl TtsEngine {
             }
         }
         let root = BrowserDetector::find_project_root();
-        candidates.push(root.join("speak_that").join("model").join("paradee_int8.onnx"));
+        candidates.push(root.join("models").join("paradee_int8.onnx"));
         candidates.push(PathBuf::from("models").join("paradee_int8.onnx"));
+        candidates.push(root.join("speak_that").join("model").join("paradee_int8.onnx"));
         candidates.push(PathBuf::from("speak_that").join("model").join("paradee_int8.onnx"));
 
         for c in candidates {

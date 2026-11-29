@@ -7,34 +7,22 @@ on:
     branches: [ "main" ]
 
 jobs:
-  test:
-    name: Build & Sanity Check
+  build-and-test:
+    name: Rust Build & Unit Tests (Windows)
     runs-on: windows-latest
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
+      - name: Install Rust Stable Toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Cache Cargo Registry & Target
+        uses: Swatinem/rust-cache@v2
 
-      - name: Verify Python Syntax & Compilation
-        run: |
-          python -m py_compile main.py
-          python -m py_compile build_release.py
-          python -m py_compile installer_src.py
-          python -m compileall speak_that
+      - name: Run Unit Tests
+        run: cargo test --verbose
 
-      - name: Run Configuration & Module Sanity Check
-        run: |
-          python -c "import speak_that.config as cfg; conf = cfg.Config().data; print('Config OK:', list(conf.keys()))"
-          python -c "from speak_that.selection import get_selected_text; print('Selection module OK')"
-
+      - name: Build Release Binary
+        run: cargo build --release --verbose

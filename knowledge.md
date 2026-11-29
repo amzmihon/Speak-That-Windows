@@ -12,7 +12,7 @@
 
 ### Core Pillars
 1. **Pure-Rust Offline Neural Text-to-Speech (Paradee 8M):**
-   - Uses the bundled 8.5 MB quantized ONNX model (`models/paradee_int8.onnx` or `speak_that/model/paradee_int8.onnx`) directly via `ort` (`load-dynamic` + `onnxruntime.dll`) and `rodio` 24 kHz WASAPI audio output (`src/audio/tts.rs`), with embedded compressed US + GB Misaki English G2P lexicons (`assets/misaki_us.tsv.gz`, `assets/misaki_gb.tsv.gz`, `src/audio/g2p.rs`). Zero Python / `.venv` runtime dependencies.
+   - Uses the bundled 8.5 MB quantized ONNX model (`models/paradee_int8.onnx`) directly via `ort` (`load-dynamic` + `onnxruntime.dll`) and `rodio` 24 kHz WASAPI audio output (`src/audio/tts.rs`), with embedded compressed US + GB Misaki English G2P lexicons (`assets/misaki_us.tsv.gz`, `assets/misaki_gb.tsv.gz`, `src/audio/g2p.rs`). Zero Python / `.venv` runtime dependencies.
    - Reads highlighted text from any Windows application via global hotkeys (`Ctrl + Space` or `Mouse 4 (Back)`) and stops immediately via `Ctrl + Shift + X`.
 2. **On-Demand Offline Speech-to-Text (NVIDIA Parakeet-TDT 0.6B v3):**
    - Optional ~600 MB INT8 ONNX model downloaded on demand from Hugging Face CDN with live progress tracking (`src/downloader/mod.rs` & `src/ui/dashboard.rs`).
@@ -83,15 +83,21 @@ During this project, the assistant utilized the following workspace tools and en
 E:\Speak-That-Windows\
 ├── Cargo.toml                  # Rust dependencies (windows 0.58, ort, rodio, tokio, reqwest, serde, eframe 0.27)
 ├── .gitignore                  # Ignores target/, dist/, *.zip, *.pdb, *.onnx.part
-├── main.py                     # Legacy/reference Python entry point (not used at runtime)
-├── speak_that/                 # Reference assets & bundled ONNX model (paradee_int8.onnx)
-├── assets/                     # Embedded Misaki US/GB lexicons & Paradee vocab config
+├── install.ps1                 # One-command PowerShell installer for v0.2.1+ GitHub releases
+├── .github/workflows/ci.yml    # Native Windows Rust CI (cargo test + cargo build --release)
+├── models/                     # Bundled Paradee 8M quantized ONNX model (paradee_int8.onnx, config.json)
+├── assets/                     # App icons, Misaki US/GB lexicons, Paradee vocab config, demo.gif
+├── brand/                      # Vector brand symbols, presentation deck & favicons
 ├── installer/
 │   └── SpeakThat.iss           # User-level Inno Setup 6 installer script (SpeakThat-Setup-v0.2.1.exe)
 ├── ADHD_Bionic-Reader/         # Browser extensions
-│   ├── ADHD_Bionic-Reader Extantion Unpacked Loader/   # Chromium (Chrome/Edge/Brave/Opera)
+│   ├── ADHD_Bionic-Reader Extantion Unpacked Loader/   # Chromium (Chrome/Edge/Brave/Opera/Vivaldi)
 │   └── extension_firefox/                              # Firefox
-├── docs/designs/               # Unified suite architecture, v0.2.1 daemon spec & EGM review reports
+├── docs/
+│   ├── designs/                # Unified suite architecture, v0.2.1 daemon spec & EGM design docs
+│   └── archive/                # Archived EGM planning & review reports
+├── legacy/
+│   └── python-v1/              # Archived Python v1.x reference code, PyInstaller specs & launch scripts
 └── src/                        # Native Rust client
     ├── main.rs                 # Entry point, single-instance mutex, Tokio runtime, hotkey loop, eframe dashboard
     ├── config.rs               # AppConfig persistence & HKCU Windows auto-start registry sync
@@ -365,3 +371,12 @@ Every user instruction from this conversation and the exact actions performed in
   - **Phase 1 (Single-Instance Lock):** Enabled `"Win32_System_Threading"` and `"Win32_Security"` in `Cargo.toml`; acquired `Local\SpeakThat_SingleInstance_Mutex` (`SingleInstanceGuard` RAII handle) via `CreateMutexW` before `init_logging()` in `src/main.rs`. Duplicate launches call `AllowSetForegroundWindow(ASFW_ANY)` and post `WM_SHOW_DASHBOARD` (`0x8000 + 101`) to `SpeakThatTrayWindow`, exiting immediately without opening duplicate processes or truncating logs. Exported `WM_TRAY_SHUTDOWN` (`0x8000 + 103`), relocated `WM_TRAY_CLEANUP_EXIT` to `0x8000 + 102`, handled `WM_CLOSE` in `tray_wnd_proc`, and updated `IDM_EXIT` in `src/main.rs` to post `WM_CLOSE` to `"SpeakThat Settings Dashboard"` so hidden/minimized daemons exit cleanly.
   - **Phase 2 (Silent Startup & Auto-Start):** Added `start_with_windows: bool` (`#[serde(default = "default_true")]`), `AppConfig::is_windows_autostart_enabled()`, and `AppConfig::sync_windows_autostart(bool)` managing `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SpeakThat` (`"<exe>" --minimized`) in `src/config.rs`. Added `--minimized` / `--background` detection (`should_start_minimized`) in `src/main.rs` with off-screen frame-1 hide + restore reposition (`[-32000.0, -32000.0]` -> `Visible(false)` -> `(200.0, 110.0)` on restore) to bypass `eframe 0.27`'s unconditional `post_rendering` `set_visible(true)`. Added the live-synced Windows auto-start checkbox in `src/ui/dashboard.rs` (`Startup & Background`). Passed `cargo test` (11/11).
   - **Phase 3 & 4 (Live Verify & Inno Setup Installer):** Built `target\release\speakthat.exe`, refreshed `dist\SpeakThat-v0.2.1-win64\`, verified `--minimized` boot (0 console, hidden dashboard, Mouse 4 TTS start/stop + HUD, second-instance focus handoff, `WM_TRAY_SHUTDOWN` clean exit), created `installer/SpeakThat.iss` (`PrivilegesRequired=lowest`, `CloseRunningSpeakThat` via `WM_TRAY_SHUTDOWN` in `InitializeSetup`/`InitializeUninstall`, `autostart` task + unconditional Run value uninstall cleanup, `lzma2/max`), and compiled `dist\SpeakThat-Setup-v0.2.1.exe` + `dist\SpeakThat-v0.2.1-win64.zip` with zero Python files.
+
+### Turn 31 (`2026-11-29T00:35:00Z`)
+* **User Instruction:**
+  > `Modernize the public repository front page, installer script, CI workflow, and directory layout of E:\Speak-That-Windows so everything accurately reflects the pure-Rust v0.2.1 release (SpeakThat-Setup-v0.2.1.exe & SpeakThat-v0.2.1-win64.zip) instead of the old 114 MB Python v1.2.0 build.`
+* **What Was Done:**
+  - **Phase 1 (Tidy Root & Model Relocate):** Moved root EGM planning drafts into `docs/archive/`, moved legacy Python v1.x scripts/specs/package into `legacy/python-v1/`, relocated `paradee_int8.onnx` & `config.json` into `models/` (removing empty `speak_that/`), updated `TtsEngine::find_model_path()` in `src/audio/tts.rs` to prioritize `root.join("models").join("paradee_int8.onnx")`, and passed `cargo test` (11/11) + `cargo build --release`.
+  - **Phase 2 (`install.ps1`):** Updated `install.ps1` to query `releases/latest` for `SpeakThat-Setup-*.exe` (with `v0.2.1` fallback), stream progress to `$env:TEMP\SpeakThat-Setup.exe`, and launch the setup wizard; verified AST syntax (0 errors) and URL resolution (`HTTP 200`, `18,427,389` bytes).
+  - **Phase 3 (Pure-Rust CI):** Replaced Python CI in `.github/workflows/ci.yml` with `windows-latest`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `cargo test --verbose`, and `cargo build --release --verbose`.
+  - **Phase 4 (`README.md` & `CONTRIBUTING.md`):** Rewrote `README.md` and `CONTRIBUTING.md` for the pure-Rust `v0.2.1` release (`SpeakThat-Setup-v0.2.1.exe` ~18.4 MB, `SpeakThat-v0.2.1-win64.zip` ~19.9 MB, always-on background behavior, 6 dual Keyboard + Mouse shortcuts, Bionic Reader extensions, on-demand STT preview, Rust build/staging steps, and updated directory layout).
