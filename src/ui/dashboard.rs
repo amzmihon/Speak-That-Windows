@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::audio::TtsEngine;
+use crate::bionic::BionicEngine;
 use crate::config::{ActionBinding, AppConfig, ShortcutConfig};
 use crate::downloader::{DownloadState, ModelDownloader};
 use crate::input::{
@@ -84,6 +85,7 @@ pub struct SettingsDashboard {
     reader_window: Option<ReaderViewWindow>,
     active_tab: DashboardTab,
     tts: Arc<TtsEngine>,
+    bionic: Arc<BionicEngine>,
     browsers: Vec<InstalledBrowser>,
     test_text: String,
     stt_rx: Option<watch::Receiver<DownloadState>>,
@@ -185,6 +187,7 @@ impl SettingsDashboard {
         quit_requested: Arc<AtomicBool>,
         reader_request: Arc<Mutex<Option<String>>>,
         tts: Arc<TtsEngine>,
+        bionic: Arc<BionicEngine>,
         app_icon: Option<Arc<egui::IconData>>,
         start_minimized: bool,
     ) -> Self {
@@ -204,6 +207,7 @@ impl SettingsDashboard {
             reader_window: None,
             active_tab: DashboardTab::Shortcuts,
             tts,
+            bionic,
             browsers,
             test_text: "Hello! This is offline neural speech powered by Paradee 8M.".to_string(),
             stt_rx: None,
@@ -471,7 +475,7 @@ impl SettingsDashboard {
                 self.reader_window = Some(ReaderViewWindow::new(
                     text,
                     Arc::clone(&self.tts),
-                    self.config.bionic.fixation_ratio,
+                    self.bionic.ratio_bits(),
                 ));
             }
         }
@@ -566,7 +570,7 @@ impl eframe::App for SettingsDashboard {
 
         egui::CentralPanel::default().frame(panel_frame).show(ctx, |ui| {
             ui.heading("SpeakThat + ADHD Bionic Reader Settings");
-            ui.label("Unified Windows Accessibility Suite (v0.2.1 · Pure Rust)");
+            ui.label("Unified Windows Accessibility Suite (v0.3.0 · Pure Rust)");
             ui.add_space(4.0);
             ui.separator();
 
@@ -870,14 +874,22 @@ impl eframe::App for SettingsDashboard {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().slider_width = 240.0;
                         ui.label(egui::RichText::new("Fixation Ratio:").strong());
-                        ui.add(egui::Slider::new(&mut self.config.bionic.fixation_ratio, 0.2..=0.8));
+                        if ui
+                            .add(egui::Slider::new(
+                                &mut self.config.bionic.fixation_ratio,
+                                0.2..=0.8,
+                            ))
+                            .changed()
+                        {
+                            self.bionic
+                                .set_fixation_ratio(self.config.bionic.fixation_ratio);
+                        }
                     });
 
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new("Native Windows Preview (In-Place Injection Format):").strong());
                     ui.add_space(4.0);
-                    let engine = crate::bionic::BionicEngine::new(self.config.bionic.fixation_ratio);
-                    let preview = engine.to_unicode_bionic(
+                    let preview = self.bionic.to_unicode_bionic(
                         "Reading is the cognitive process of looking at written symbols and translating them into meaning.",
                     );
                     ui.add(
@@ -896,6 +908,7 @@ impl eframe::App for SettingsDashboard {
                     let mut is_downloading = false;
                     let mut current_progress = 0.0;
                     let mut dl_status = String::new();
+                    let mut dl_error: Option<String> = None;
 
                     if let Some(rx) = &self.stt_rx {
                         let state = rx.borrow().clone();
@@ -906,11 +919,17 @@ impl eframe::App for SettingsDashboard {
                                 bytes_downloaded,
                                 total_bytes,
                                 speed_bps,
+                                current_file,
+                                file_index,
+                                total_files,
                             } => {
                                 is_downloading = true;
                                 current_progress = progress;
                                 dl_status = format!(
-                                    "{:.1} MB / {:.1} MB ({:.2} MB/s)",
+                                    "{} ({}/{}) — {:.1} MB / {:.1} MB ({:.2} MB/s)",
+                                    current_file,
+                                    file_index,
+                                    total_files,
                                     bytes_downloaded as f32 / 1_000_000.0,
                                     total_bytes as f32 / 1_000_000.0,
                                     speed_bps as f32 / 1_000_000.0
@@ -919,43 +938,67 @@ impl eframe::App for SettingsDashboard {
                             DownloadState::VerifyingHash => {
                                 is_downloading = true;
                                 current_progress = 1.0;
-                                dl_status = "Verifying SHA-256 hash integrity...".to_string();
+                                dl_status = "Verifying streaming SHA-256 checksums...".to_string();
                             }
                             DownloadState::Installed => {
-                                self.config.stt.model_installed = true;
+                                if !self.config.stt.model_installed {
+                                    self.config.stt.model_installed = true;
+                                    let _ = self.config.save();
+                                }
                             }
                             DownloadState::Error(err) => {
-                                dl_status = format!("Download failed: {err}");
+                                dl_error = Some(err);
                             }
                             DownloadState::Paused { .. } => {}
                         }
                     }
 
-                    let installed =
-                        ModelDownloader::is_model_installed() || self.config.stt.model_installed;
+                    let installed = ModelDownloader::is_model_installed();
                     if installed {
+                        if !self.config.stt.model_installed {
+                            self.config.stt.model_installed = true;
+                            let _ = self.config.save();
+                        }
+                        self.stt_rx = None;
                         ui.colored_label(
                             egui::Color32::from_rgb(46, 204, 113),
-                            "✓ Parakeet-TDT 0.6B Model is Installed & Ready",
+                            "✓ Parakeet-TDT 0.6B v3 Model Bundle is Installed & Ready",
                         );
                         ui.label(
                             "Click Mouse 5 or press your Push-to-Talk keyboard shortcut to start/stop dictation anywhere on Windows.",
                         );
                     } else if is_downloading {
-                        ui.label("Downloading NVIDIA Parakeet-TDT 0.6B model:");
+                        ui.label("Downloading NVIDIA Parakeet-TDT 0.6B v3 ONNX bundle:");
                         ui.add(egui::ProgressBar::new(current_progress).show_percentage());
                         ui.label(&dl_status);
                         ctx.request_repaint();
                     } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(230, 126, 34),
-                            "Model is not yet downloaded (~600 MB INT8 ONNX)",
-                        );
+                        if self.config.stt.model_installed {
+                            self.config.stt.model_installed = false;
+                        }
+                        let has_err = dl_error.is_some();
+                        if let Some(err) = dl_error {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(231, 76, 60),
+                                format!("Download failed: {err}"),
+                            );
+                            ui.add_space(4.0);
+                        } else {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(230, 126, 34),
+                                "Model is not yet downloaded (~670 MB INT8 ONNX bundle)",
+                            );
+                        }
                         ui.label(
-                            "Speech-to-text runs entirely offline on your GPU/CPU once downloaded.",
+                            "Speech-to-text runs entirely offline once downloaded (SHA-256 verified).",
                         );
                         ui.add_space(6.0);
-                        if ui.button("Download Model Now").clicked() {
+                        let btn_label = if has_err {
+                            "Retry Download"
+                        } else {
+                            "Download Model Now"
+                        };
+                        if ui.button(btn_label).clicked() {
                             let (downloader, rx) = ModelDownloader::new();
                             self.stt_rx = Some(rx);
                             let dl = Arc::new(downloader);

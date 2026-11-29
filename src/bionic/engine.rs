@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 /// Native Bionic Reading Engine for Windows
 /// Supports:
 /// - Parsing text into structured bionic tokens (for native GUI renderers)
@@ -15,22 +18,37 @@ pub enum BionicToken {
 }
 
 pub struct BionicEngine {
-    pub fixation_ratio: f32,
+    fixation_bits: Arc<AtomicU32>,
 }
 
 impl Default for BionicEngine {
     fn default() -> Self {
-        Self {
-            fixation_ratio: 0.4,
-        }
+        Self::new(0.4)
     }
 }
 
 impl BionicEngine {
     pub fn new(fixation_ratio: f32) -> Self {
         Self {
-            fixation_ratio: fixation_ratio.clamp(0.1, 0.9),
+            fixation_bits: Arc::new(AtomicU32::new(fixation_ratio.clamp(0.1, 0.9).to_bits())),
         }
+    }
+
+    pub fn new_shared(fixation_bits: Arc<AtomicU32>) -> Self {
+        Self { fixation_bits }
+    }
+
+    pub fn ratio_bits(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.fixation_bits)
+    }
+
+    pub fn fixation_ratio(&self) -> f32 {
+        f32::from_bits(self.fixation_bits.load(Ordering::Relaxed)).clamp(0.1, 0.9)
+    }
+
+    pub fn set_fixation_ratio(&self, ratio: f32) {
+        self.fixation_bits
+            .store(ratio.clamp(0.1, 0.9).to_bits(), Ordering::Relaxed);
     }
 
     /// Calculate the number of characters to bold at the start of a word
@@ -68,7 +86,7 @@ impl BionicEngine {
     /// Parse a single word into bold and rest parts
     pub fn process_word(&self, word: &str) -> BionicWord {
         let chars: Vec<char> = word.chars().collect();
-        let bold_len = Self::get_bold_length(chars.len(), self.fixation_ratio);
+        let bold_len = Self::get_bold_length(chars.len(), self.fixation_ratio());
 
         let bold: String = chars[..bold_len].iter().collect();
         let rest: String = chars[bold_len..].iter().collect();
@@ -150,5 +168,14 @@ mod tests {
         let out = engine.to_unicode_bionic("Reading is reading");
         assert!(out.contains("ding"));
         assert!(out.contains("\u{1D5F6}s")); // "𝗶s" (len 2, 40% -> bold 'i')
+    }
+
+    #[test]
+    fn live_fixation_ratio_updates_atomically() {
+        let engine = BionicEngine::new(0.2);
+        let shared = BionicEngine::new_shared(engine.ratio_bits());
+        assert_eq!(shared.process_word("reading").bold, "re");
+        engine.set_fixation_ratio(0.8);
+        assert_eq!(shared.process_word("reading").bold, "readin");
     }
 }

@@ -1,15 +1,21 @@
+use std::cell::Cell;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace};
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
+    MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use super::chord::{InputChord, ModifierKey};
@@ -36,6 +42,19 @@ impl InputHookManager {
     pub fn update_bound_mouse_mask(mask: u32) {
         BOUND_MOUSE_MASK.store(mask, Ordering::SeqCst);
         info!("Updated bound mouse button hook mask: 0x{:02X}", mask);
+    }
+
+    /// Updates the lowercase executable blacklist respected by global hooks.
+    pub fn update_process_blacklist(entries: &[String]) {
+        let normalized: Vec<String> = entries
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        info!("Updated hook process blacklist ({} app(s)).", normalized.len());
+        if let Ok(mut guard) = PROCESS_BLACKLIST.write() {
+            *guard = normalized;
+        }
     }
 
     /// Spawns the native Win32 low-level message loop hook on a dedicated thread.
@@ -84,6 +103,70 @@ impl InputHookManager {
 
 static mut GLOBAL_HOOK_TX: Option<mpsc::UnboundedSender<HookEvent>> = None;
 static BOUND_MOUSE_MASK: AtomicU32 = AtomicU32::new(0);
+static PROCESS_BLACKLIST: RwLock<Vec<String>> = RwLock::new(Vec::new());
+thread_local! {
+    static LAST_FG: Cell<(isize, bool)> = const { Cell::new((0, false)) };
+}
+
+pub fn is_exe_blacklisted(exe_name: &str, blacklist: &[String]) -> bool {
+    let target = exe_name.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return false;
+    }
+    blacklist.iter().any(|b| b == &target)
+}
+
+unsafe fn is_foreground_process_blacklisted() -> bool {
+    let hwnd = GetForegroundWindow();
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let raw_hwnd = hwnd.0 as isize;
+    let cached = LAST_FG.with(|c| c.get());
+    if cached.0 == raw_hwnd {
+        return cached.1;
+    }
+
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        LAST_FG.with(|c| c.set((raw_hwnd, false)));
+        return false;
+    }
+
+    let blacklisted = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        Ok(proc_h) => {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let matched = if QueryFullProcessImageNameW(
+                proc_h,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+            {
+                let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+                let file_name = Path::new(&full_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                PROCESS_BLACKLIST
+                    .try_read()
+                    .map(|list| is_exe_blacklisted(file_name, &list))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let _ = CloseHandle(proc_h);
+            matched
+        }
+        Err(_) => false,
+    };
+
+    LAST_FG.with(|c| c.set((raw_hwnd, blacklisted)));
+    blacklisted
+}
 static HELD_KEYS_BITMAP: [AtomicU64; 4] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -149,8 +232,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
         if msg == WM_KEYUP || msg == WM_SYSKEYUP {
             mark_key_up(vk);
         } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            // Only evaluate chord when a non-modifier key is freshly pressed (skip OS auto-repeat)
-            if !is_modifier_vk(vk) && !mark_key_down_and_was_held(vk) {
+            // Only evaluate chord when a non-modifier key is freshly pressed (skip OS auto-repeat & blacklisted apps)
+            if !is_modifier_vk(vk) && !mark_key_down_and_was_held(vk) && !is_foreground_process_blacklisted() {
                 let ctrl_down = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0
                     || (GetAsyncKeyState(0xA2) as u16 & 0x8000) != 0
                     || (GetAsyncKeyState(0xA3) as u16 & 0x8000) != 0;
@@ -219,6 +302,13 @@ unsafe extern "system" fn low_level_mouse_proc(
         if btn_id >= 3 && (btn_id as usize) < MOUSE_DOWN_TIME_MS.len() {
             let bound = (BOUND_MOUSE_MASK.load(Ordering::Relaxed) & (1u32 << btn_id)) != 0;
             if bound {
+                if is_foreground_process_blacklisted() {
+                    if !is_down {
+                        MOUSE_DOWN_TIME_MS[btn_id as usize].store(0, Ordering::SeqCst);
+                    }
+                    return CallNextHookEx(HHOOK(std::ptr::null_mut()), n_code, w_param, l_param);
+                }
+
                 if is_down {
                     MOUSE_DOWN_TIME_MS[btn_id as usize].store(ms.time, Ordering::SeqCst);
                     debug!("Hook captured bound mouse button {} DOWN", btn_id);
@@ -249,4 +339,18 @@ unsafe extern "system" fn low_level_mouse_proc(
         }
     }
     CallNextHookEx(HHOOK(std::ptr::null_mut()), n_code, w_param, l_param)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_exe_blacklisted;
+
+    #[test]
+    fn blacklist_matches_exe_case_insensitively() {
+        let list = vec!["cs2.exe".to_string(), "valorant.exe".to_string()];
+        assert!(is_exe_blacklisted("cs2.exe", &list));
+        assert!(is_exe_blacklisted("CS2.EXE", &list));
+        assert!(!is_exe_blacklisted("notepad.exe", &list));
+        assert!(!is_exe_blacklisted("", &list));
+    }
 }

@@ -161,6 +161,103 @@ fn trigger_bionic_transform(engine: Arc<BionicEngine>) {
     });
 }
 
+fn handle_ptt_toggle(
+    source_label: &str,
+    ptt_active: &Arc<AtomicBool>,
+    stt_in_flight: &Arc<AtomicBool>,
+    ducked_restore_vol: &Arc<Mutex<Option<f32>>>,
+    mic: &Arc<MicrophoneManager>,
+    tts: &Arc<TtsEngine>,
+    stt: &Arc<SttEngine>,
+) {
+    let was_active = ptt_active.fetch_xor(true, Ordering::SeqCst);
+    if !was_active {
+        let orig_vol = tts.current_volume();
+        if let Ok(mut g) = ducked_restore_vol.lock() {
+            *g = Some(orig_vol);
+        }
+        tts.set_volume((orig_vol * 0.06).clamp(0.0, 2.0));
+
+        match mic.on_ptt_press() {
+            Ok(()) => {
+                if stt.is_ready() {
+                    info!("🔥 [HOTKEY MATCHED] Push-to-Talk Dictation ({} Start)", source_label);
+                    ui::FloatingPillHud::show_status("Listening...");
+                } else {
+                    info!(
+                        "🔥 [HOTKEY MATCHED] Push-to-Talk Dictation ({} Start - STT model not installed yet)",
+                        source_label
+                    );
+                    ui::FloatingPillHud::show_status("STT model missing (Dictation tab)");
+                }
+            }
+            Err(e) => {
+                warn!("Push-to-Talk could not open microphone ({source_label}): {e}");
+                ptt_active.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = ducked_restore_vol.lock() {
+                    if let Some(v) = g.take() {
+                        tts.set_volume(v);
+                    }
+                }
+                ui::FloatingPillHud::show_status("No microphone available");
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_millis(1800)).await;
+                    ui::FloatingPillHud::clear_status();
+                });
+            }
+        }
+    } else {
+        info!("🔥 [HOTKEY MATCHED] Push-to-Talk Dictation ({} Stop)", source_label);
+        if let Ok(mut g) = ducked_restore_vol.lock() {
+            if let Some(v) = g.take() {
+                tts.set_volume(v);
+            }
+        }
+
+        let captured_pcm = mic.stop_and_take_pcm();
+        if !stt.is_ready() {
+            warn!("STT model not installed yet — download NVIDIA Parakeet-TDT 0.6B v3 in the Dictation (STT) tab.");
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                ui::FloatingPillHud::clear_status();
+            });
+            return;
+        }
+
+        let Some(pcm) = captured_pcm else {
+            ui::FloatingPillHud::clear_status();
+            return;
+        };
+
+        if stt_in_flight.swap(true, Ordering::SeqCst) {
+            tracing::debug!("STT transcription already in flight; skipping overlapping clip.");
+            ui::FloatingPillHud::clear_status();
+            return;
+        }
+
+        ui::FloatingPillHud::show_status("Transcribing...");
+        let stt_c = Arc::clone(stt);
+        let in_flight_c = Arc::clone(stt_in_flight);
+        tokio::spawn(async move {
+            let _reset = InFlightReset(in_flight_c);
+            let res = stt_c.transcribe(&pcm).await;
+            ui::FloatingPillHud::clear_status();
+            match res {
+                Ok(text) => {
+                    if !text.trim().is_empty() {
+                        if let Err(e) = TextInjector::inject_text(&text) {
+                            warn!("Failed to inject transcribed dictation: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("Speech-to-text transcription failed: {e}");
+                }
+            }
+        });
+    }
+}
+
 fn trigger_reader_view(
     reader_request: Arc<Mutex<Option<String>>>,
     show_req: Arc<AtomicBool>,
@@ -258,7 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Initialize logging (console in debug builds, %LOCALAPPDATA%\SpeakThat\speakthat.log in release)
     init_logging();
 
-    info!("=== SpeakThat + ADHD Bionic Reader Suite v0.2.1 ===");
+    info!("=== SpeakThat + ADHD Bionic Reader Suite v0.3.0 ===");
     info!("Starting native Windows client in pure Rust...");
 
     // 2. Load Configuration
@@ -327,18 +424,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tts_engine.set_speed(config.tts.speed);
     tts_engine.set_volume(config.tts.volume);
     let (mic_manager, _ptt_rx, _duck_rx) = MicrophoneManager::new();
-    let model_path = dirs::data_local_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("SpeakThat")
-        .join("models")
-        .join("parakeet-tdt-0.6b-v3.onnx");
-    let (stt_engine, _stt_rx) = SttEngine::new(model_path);
+    let (stt_engine, _stt_rx) = SttEngine::new(ModelDownloader::model_dir());
     let bionic_engine = BionicEngine::new(config.bionic.fixation_ratio);
 
     let tts_engine = Arc::new(tts_engine);
     ui::FloatingPillHud::spawn(Arc::clone(&tts_engine));
     let mic_manager = Arc::new(mic_manager);
-    let _stt_engine = Arc::new(stt_engine);
+    let stt_engine = Arc::new(stt_engine);
     let bionic_engine = Arc::new(bionic_engine);
 
     // Shared UI / hook orchestration handles
@@ -349,8 +441,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let quit_requested = Arc::new(AtomicBool::new(false));
     let reader_request: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
-    // 7. Initialize Low-Level Input Hooks & Mouse Bitmask
+    // 7. Initialize Low-Level Input Hooks, Mouse Bitmask & Process Blacklist
     InputHookManager::update_bound_mouse_mask(config.shortcuts.bound_mouse_mask());
+    InputHookManager::update_process_blacklist(&config.process_blacklist);
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<HookEvent>();
     let hook_mgr = Arc::new(InputHookManager::new(event_tx));
     let _hook_handle = hook_mgr.start_listening();
@@ -361,11 +454,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let loop_tts = Arc::clone(&tts_engine);
     let loop_bionic = Arc::clone(&bionic_engine);
     let loop_mic = Arc::clone(&mic_manager);
+    let loop_stt = Arc::clone(&stt_engine);
     let loop_ctx = Arc::clone(&shared_ctx);
     let loop_show_req = Arc::clone(&show_dashboard_req);
     let loop_reader_req = Arc::clone(&reader_request);
     let ptt_active = Arc::new(AtomicBool::new(false));
     let speak_in_flight = Arc::new(AtomicBool::new(false));
+    let stt_in_flight = Arc::new(AtomicBool::new(false));
+    let ducked_restore_vol: Arc<Mutex<Option<f32>>> = Arc::new(Mutex::new(None));
 
     rt.spawn(async move {
         while let Some(event) = event_rx.recv().await {
@@ -401,20 +497,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Arc::clone(&loop_ctx),
                         );
                     } else if shortcuts.push_to_talk.matches_keyboard(&chord) {
-                        let was_active = ptt_active.fetch_xor(true, Ordering::SeqCst);
-                        if !was_active {
-                            info!(
-                                "🔥 [HOTKEY MATCHED] Push-to-Talk Dictation (Keyboard Start): {}",
-                                chord
-                            );
-                            loop_mic.on_ptt_press();
-                        } else {
-                            info!(
-                                "🔥 [HOTKEY MATCHED] Push-to-Talk Dictation (Keyboard Stop): {}",
-                                chord
-                            );
-                            loop_mic.on_ptt_release();
-                        }
+                        handle_ptt_toggle(
+                            &format!("Keyboard {}", chord),
+                            &ptt_active,
+                            &stt_in_flight,
+                            &ducked_restore_vol,
+                            &loop_mic,
+                            &loop_tts,
+                            &loop_stt,
+                        );
                     }
                 }
                 HookEvent::MouseButtonDown(btn) => {
@@ -447,20 +538,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else if shortcuts.push_to_talk.matches_mouse(btn) {
                         let threshold = shortcuts.push_to_talk.mouse_hold_ms();
                         if dur_ms >= threshold {
-                            let was_active = ptt_active.fetch_xor(true, Ordering::SeqCst);
-                            if !was_active {
-                                info!(
-                                    "🔥 [HOTKEY MATCHED] Push-to-Talk Dictation (Mouse Button {}): Start Listening",
-                                    btn
-                                );
-                                loop_mic.on_ptt_press();
-                            } else {
-                                info!(
-                                    "🔥 [HOTKEY MATCHED] Push-to-Talk Dictation (Mouse Button {}): Stop Listening",
-                                    btn
-                                );
-                                loop_mic.on_ptt_release();
-                            }
+                            handle_ptt_toggle(
+                                &format!("Mouse Button {}", btn),
+                                &ptt_active,
+                                &stt_in_flight,
+                                &ducked_restore_vol,
+                                &loop_mic,
+                                &loop_tts,
+                                &loop_stt,
+                            );
                         }
                     } else if shortcuts.stop_speaking.matches_mouse(btn) {
                         let threshold = shortcuts.stop_speaking.mouse_hold_ms();
@@ -599,6 +685,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gui_quit_req = Arc::clone(&quit_requested);
     let gui_reader_req = Arc::clone(&reader_request);
     let gui_tts = Arc::clone(&tts_engine);
+    let gui_bionic = Arc::clone(&bionic_engine);
     let gui_icon = app_icon;
 
     eframe::run_native(
@@ -614,6 +701,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 gui_quit_req,
                 gui_reader_req,
                 gui_tts,
+                gui_bionic,
                 gui_icon,
                 start_minimized,
             ))

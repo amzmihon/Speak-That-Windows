@@ -1,4 +1,5 @@
 use eframe::egui;
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use crate::audio::TtsEngine;
 use crate::bionic::{BionicEngine, BionicToken};
@@ -54,18 +55,18 @@ pub struct ReaderViewWindow {
     theme: ReaderTheme,
     font_size: f32,
     bionic_enabled: bool,
-    fixation_ratio: f32,
+    fixation_bits: Arc<AtomicU32>,
     tts: Arc<TtsEngine>,
 }
 
 impl ReaderViewWindow {
-    pub fn new(text: String, tts: Arc<TtsEngine>, fixation_ratio: f32) -> Self {
+    pub fn new(text: String, tts: Arc<TtsEngine>, fixation_bits: Arc<AtomicU32>) -> Self {
         Self {
             text,
             theme: ReaderTheme::Dark,
             font_size: 19.0,
             bionic_enabled: true,
-            fixation_ratio,
+            fixation_bits,
             tts,
         }
     }
@@ -156,8 +157,8 @@ impl ReaderViewWindow {
                             .line_height(Some(self.font_size * 1.7)),
                     );
                 } else {
-                    // Render Bionic tokens
-                    let engine = BionicEngine::new(self.fixation_ratio);
+                    // Render Bionic tokens reading live shared fixation_ratio
+                    let engine = BionicEngine::new_shared(Arc::clone(&self.fixation_bits));
                     let paragraphs = self.text.split("\n\n");
 
                     for p in paragraphs {

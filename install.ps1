@@ -1,4 +1,4 @@
-# SpeakThat Windows Installer (Pure-Rust v0.2.1+)
+# SpeakThat Windows Installer (Pure-Rust v0.3.0+)
 # Usage: irm https://raw.githubusercontent.com/amzmihon/Speak-That-Windows/main/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 
@@ -9,11 +9,11 @@ Write-Host "==========================================" -ForegroundColor Cyan
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $apiUrl = "https://api.github.com/repos/amzmihon/Speak-That-Windows/releases/latest"
-$fallbackUrl = "https://github.com/amzmihon/Speak-That-Windows/releases/download/v0.2.1/SpeakThat-Setup-v0.2.1.exe"
+$fallbackUrl = "https://github.com/amzmihon/Speak-That-Windows/releases/download/v0.3.0/SpeakThat-Setup-v0.3.0.exe"
 $installerPath = Join-Path $env:TEMP "SpeakThat-Setup.exe"
 
 $setupUrl = $null
-$assetName = "SpeakThat-Setup-v0.2.1.exe"
+$assetName = "SpeakThat-Setup-v0.3.0.exe"
 
 try {
     Write-Host ">>> Checking latest release on GitHub..." -ForegroundColor Yellow
@@ -25,7 +25,7 @@ try {
         Write-Host ">>> Found release asset: $assetName ($($release.tag_name))" -ForegroundColor Cyan
     }
 } catch {
-    Write-Host ">>> GitHub API lookup unavailable or rate-limited; using v0.2.1 fallback URL." -ForegroundColor DarkYellow
+    Write-Host ">>> GitHub API lookup unavailable or rate-limited; using v0.3.0 fallback URL." -ForegroundColor DarkYellow
 }
 
 if (-not $setupUrl) {

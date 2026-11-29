@@ -1,11 +1,11 @@
-; SpeakThat + ADHD Bionic Reader v0.2.1 — User-Level Inno Setup Installer
+; SpeakThat + ADHD Bionic Reader v0.3.0 — User-Level Inno Setup Installer
 ; Requires zero administrator privileges (Installs into %LOCALAPPDATA%\Programs\SpeakThat)
 
 [Setup]
 AppId={{8E9A5C2B-4F1D-4A3E-9B7C-1D2E3F4A5B6C}
 AppName=SpeakThat
-AppVersion=0.2.1
-AppVerName=SpeakThat + ADHD Bionic Reader v0.2.1
+AppVersion=0.3.0
+AppVerName=SpeakThat + ADHD Bionic Reader v0.3.0
 AppPublisher=Abdullah Mohammad Zakaria
 AppPublisherURL=https://github.com/amzmihon/Speak-That-Windows
 AppSupportURL=https://github.com/amzmihon/Speak-That-Windows/issues
@@ -14,7 +14,7 @@ DefaultDirName={localappdata}\Programs\SpeakThat
 DefaultGroupName=SpeakThat
 DisableProgramGroupPage=yes
 OutputDir=..\dist
-OutputBaseFilename=SpeakThat-Setup-v0.2.1
+OutputBaseFilename=SpeakThat-Setup-v0.3.0
 SetupIconFile=..\brand\production\favicon.ico
 UninstallDisplayIcon={app}\speakthat.exe
 AppMutex=Local\SpeakThat_SingleInstance_Mutex
@@ -33,7 +33,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "autostart"; Description: "Start SpeakThat automatically with Windows (System Tray)"; GroupDescription: "Startup:"
 
 [Files]
-Source: "..\dist\SpeakThat-v0.2.1-win64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\SpeakThat-v0.3.0-win64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\SpeakThat"; Filename: "{app}\speakthat.exe"; WorkingDir: "{app}"

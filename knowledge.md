@@ -1,21 +1,21 @@
 # SpeakThat + ADHD Bionic Reader Suite — Project Knowledge & Conversation Log
 
 **Workspace:** `E:\Speak-That-Windows`  
-**Release:** `v0.2.1` (100% Pure Rust + Native ONNX Runtime, zero Python dependency, Inno Setup installer)  
+**Release:** `v0.3.0` (100% Pure Rust + Native ONNX Runtime, Live Parakeet-TDT STT, Zero Python)  
 **Last Updated:** 2026-11-29  
 
 ---
 
 ## 1. Project Overview
 
-**SpeakThat + ADHD Bionic Reader Suite (v0.2.1)** is a unified, 100% offline-capable Windows accessibility and reading assistant built in pure **Rust** (`speakthat.exe`) alongside **cross-browser extensions** (Chromium & Firefox).
+**SpeakThat + ADHD Bionic Reader Suite (v0.3.0)** is a unified, 100% offline-capable Windows accessibility and reading assistant built in pure **Rust** (`speakthat.exe`) alongside **cross-browser extensions** (Chromium & Firefox).
 
 ### Core Pillars
 1. **Pure-Rust Offline Neural Text-to-Speech (Paradee 8M):**
    - Uses the bundled 8.5 MB quantized ONNX model (`models/paradee_int8.onnx`) directly via `ort` (`load-dynamic` + `onnxruntime.dll`) and `rodio` 24 kHz WASAPI audio output (`src/audio/tts.rs`), with embedded compressed US + GB Misaki English G2P lexicons (`assets/misaki_us.tsv.gz`, `assets/misaki_gb.tsv.gz`, `src/audio/g2p.rs`). Zero Python / `.venv` runtime dependencies.
    - Reads highlighted text from any Windows application via global hotkeys (`Ctrl + Space` or `Mouse 4 (Back)`) and stops immediately via `Ctrl + Shift + X`.
 2. **On-Demand Offline Speech-to-Text (NVIDIA Parakeet-TDT 0.6B v3):**
-   - Optional ~600 MB INT8 ONNX model downloaded on demand from Hugging Face CDN with live progress tracking (`src/downloader/mod.rs` & `src/ui/dashboard.rs`).
+   - Optional ~670 MB INT8 ONNX bundle (`istupakov/parakeet-tdt-0.6b-v3-onnx`) downloaded on demand from Hugging Face CDN with `< 1 MB` streaming SHA-256 verification and live progress tracking (`src/downloader/mod.rs` & `src/ui/dashboard.rs`).
    - Bound to Push-to-Talk dictation (`Ctrl + Shift + D` or `Mouse 5 (Forward)` click toggle with `0 ms` default hold).
 3. **Native Windows Bionic Reading & Distraction-Free Reader View:**
    - In-place Unicode bionic text transformation (`Alt + B`) via `src/bionic/engine.rs` and `src/input/injector.rs`.
@@ -81,15 +81,15 @@ During this project, the assistant utilized the following workspace tools and en
 
 ```text
 E:\Speak-That-Windows\
-├── Cargo.toml                  # Rust dependencies (windows 0.58, ort, rodio, tokio, reqwest, serde, eframe 0.27)
+├── Cargo.toml                  # Rust dependencies (windows 0.58, ort, rodio, cpal, tokio, reqwest, serde, eframe 0.27)
 ├── .gitignore                  # Ignores target/, dist/, *.zip, *.pdb, *.onnx.part
-├── install.ps1                 # One-command PowerShell installer for v0.2.1+ GitHub releases
+├── install.ps1                 # One-command PowerShell installer for v0.3.0+ GitHub releases
 ├── .github/workflows/ci.yml    # Native Windows Rust CI (cargo test + cargo build --release)
 ├── models/                     # Bundled Paradee 8M quantized ONNX model (paradee_int8.onnx, config.json)
 ├── assets/                     # App icons, Misaki US/GB lexicons, Paradee vocab config, demo.gif
 ├── brand/                      # Vector brand symbols, presentation deck & favicons
 ├── installer/
-│   └── SpeakThat.iss           # User-level Inno Setup 6 installer script (SpeakThat-Setup-v0.2.1.exe)
+│   └── SpeakThat.iss           # User-level Inno Setup 6 installer script (SpeakThat-Setup-v0.3.0.exe)
 ├── ADHD_Bionic-Reader/         # Browser extensions
 │   ├── ADHD_Bionic-Reader Extantion Unpacked Loader/   # Chromium (Chrome/Edge/Brave/Opera/Vivaldi)
 │   └── extension_firefox/                              # Firefox
@@ -105,8 +105,8 @@ E:\Speak-That-Windows\
     │   ├── mod.rs
     │   ├── g2p.rs              # Native Misaki US/GB G2P lexicon + LTS + <= 512 token chunking
     │   ├── tts.rs              # Pure-Rust Paradee 8M ONNX + rodio 24 kHz TTS playback engine
-    │   ├── stt.rs              # STT engine state/controller
-    │   └── mic.rs              # Push-to-Talk & audio ducking manager
+    │   ├── stt.rs              # Lazy Parakeet-TDT 0.6B v3 ONNX inference + 5-min idle unload
+    │   └── mic.rs              # Dedicated-thread cpal 16 kHz mic capture, resampling & TTS ducking
     ├── bionic/
     │   ├── mod.rs
     │   └── engine.rs           # Native Unicode bionic text transformer
@@ -120,7 +120,7 @@ E:\Speak-That-Windows\
     │   ├── hook.rs             # Win32 WH_KEYBOARD_LL & WH_MOUSE_LL hooks
     │   ├── chord.rs            # InputChord model & order-independent matches()
     │   ├── catalog.rs          # Shortcut collision protection (Allowed / Warning / HardBlocked)
-    │   └── injector.rs         # Win32 text injection for bionic replacement
+    │   └── injector.rs         # Modifier-safe Win32 text injection for STT & bionic replacement
     └── ui/
         ├── mod.rs
         ├── dashboard.rs        # egui Settings Dashboard (Shortcuts, Voice, Bionic, Dictation, Browsers)
@@ -150,8 +150,8 @@ E:\Speak-That-Windows\
 ---
 
 ## 7. Known Gaps & Next Milestones
-- **`stt.rs` & `mic.rs` Inference/Audio Capture:** `stt.rs` currently manages status and model path alongside `ModelDownloader`, while actual live microphone capture (`mic.rs`) and ONNX Runtime (`ort`) inference for `parakeet-tdt-0.6b-v3.onnx` remain to be wired.
-- *(Completed in v0.2.1)* **`FloatingPillHud` Integration:** Implemented in `src/ui/hud.rs` as a native Win32 topmost non-activating cursor pill wired to `TtsEngine`.
+- *(Completed in v0.3.0)* **`stt.rs` & `mic.rs` Inference/Audio Capture:** Implemented dedicated-thread `cpal` 16 kHz capture + resampling, `-24 dB` TTS ducking, streaming SHA-256 downloader (`istupakov/parakeet-tdt-0.6b-v3-onnx`), lazy ONNX `nemo128` + `encoder` + `decoder_joint` TDT greedy inference with 5-minute idle unload, and modifier-safe `TextInjector`.
+- *(Completed in v0.2.1)* **`FloatingPillHud` Integration:** Implemented in `src/ui/hud.rs` as a native Win32 topmost non-activating cursor pill wired to `TtsEngine` (extended in `v0.3.0` with dictation status pill mode).
 - *(Completed in v0.2.1)* **Tray Re-open / Multi-Viewport Behavior:** Implemented close-to-tray, `WM_SHOW_DASHBOARD`, `WM_TRAY_SHUTDOWN`, hidden-window `WM_CLOSE` wake on `IDM_EXIT`, and secondary `speakthat_reader` immediate viewport (`Alt+R`).
 
 ---
@@ -380,3 +380,13 @@ Every user instruction from this conversation and the exact actions performed in
   - **Phase 2 (`install.ps1`):** Updated `install.ps1` to query `releases/latest` for `SpeakThat-Setup-*.exe` (with `v0.2.1` fallback), stream progress to `$env:TEMP\SpeakThat-Setup.exe`, and launch the setup wizard; verified AST syntax (0 errors) and URL resolution (`HTTP 200`, `18,427,389` bytes).
   - **Phase 3 (Pure-Rust CI):** Replaced Python CI in `.github/workflows/ci.yml` with `windows-latest`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `cargo test --verbose`, and `cargo build --release --verbose`.
   - **Phase 4 (`README.md` & `CONTRIBUTING.md`):** Rewrote `README.md` and `CONTRIBUTING.md` for the pure-Rust `v0.2.1` release (`SpeakThat-Setup-v0.2.1.exe` ~18.4 MB, `SpeakThat-v0.2.1-win64.zip` ~19.9 MB, always-on background behavior, 6 dual Keyboard + Mouse shortcuts, Bionic Reader extensions, on-demand STT preview, Rust build/staging steps, and updated directory layout).
+
+### Turn 32 (`2026-11-29T02:45:00Z`)
+* **User Instruction:**
+  > `Autonomously verify the main CI build, fix any MSVC issues, and build & release SpeakThat + ADHD Bionic Reader v0.3.0 in E:\Speak-That-Windows with live offline Push-to-Talk STT, process_blacklist enforcement, live fixation_ratio hot-reloading, and Reader Mode keydown leak fix.`
+* **What Was Done:**
+  - **Phase 0 (CI & EGM Spec):** Confirmed GitHub Actions run `46208446967` (`windows-latest` MSVC) passed cleanly (`success`). Authored [docs/designs/v0.3.0_live_stt_and_blacklist.md](docs/designs/v0.3.0_live_stt_and_blacklist.md) covering the 4 verified Hugging Face `istupakov/parakeet-tdt-0.6b-v3-onnx` URLs/checksums and passed `egm-implementation-readiness` with 0 blockers in Round 3.
+  - **Phase 1 (Streaming Downloader):** Updated `src/downloader/mod.rs` to download the 4-file ONNX bundle into `%LOCALAPPDATA%\SpeakThat\models\parakeet-tdt-0.6b-v3\`, stream-hash in `64 KB` chunks (`< 1 MB` RAM), handle HTTP `206`/`200`/`416`, delete corrupt downloads, and render per-file progress & Retry button in `src/ui/dashboard.rs`.
+  - **Phase 2 (Live Mic & Parakeet-TDT ONNX):** Added `cpal = "0.15"`, isolated `!Send` `cpal::Stream` on a dedicated capture thread in `src/audio/mic.rs` with 16 kHz linear resampling + `< 150 ms` clip guard; shared `ensure_ort_initialized` in `src/audio/mod.rs`; implemented lazy ONNX TDT greedy inference (`nemo128` -> `encoder-model.int8` -> `decoder_joint-model.int8`) with 5-minute idle unload in `src/audio/stt.rs`; added HUD status mode in `src/ui/hud.rs`; extracted shared `release_held_modifiers()` in `src/input/injector.rs` (reused in `selection.rs`); wired non-blocking PTT toggle + `-24 dB` TTS ducking in `src/main.rs`.
+  - **Phase 3 (Blacklist, Live Bionic & JS Fix):** Enforced `process_blacklist` via `thread_local! Cell<(isize, bool)>` HWND cache + `QueryFullProcessImageNameW` in `src/input/hook.rs`, switched `BionicEngine` (`src/bionic/engine.rs`) & `ReaderViewWindow` (`src/ui/reader_view.rs`) to shared `Arc<AtomicU32>` `fixation_bits`, and fixed the `readerKeydownHandler` leak in both Chromium and Firefox `content.js` (`node --check` passed).
+  - **Phase 4 (`v0.3.0` Packaging & Live Verification):** Bumped version to `0.3.0` (`Cargo.toml`, `main.rs`, `dashboard.rs`, `SpeakThat.iss`, `install.ps1`), passed all `19` unit tests, compiled release binary + `dist\SpeakThat-Setup-v0.3.0.exe` + `dist\SpeakThat-v0.3.0-win64.zip` (0 Python files), and verified live in `%TEMP%\SpeakThat-v030-Verify\` (`--minimized` boot, Mouse 4 TTS + HUD, Mouse 5 `cpal` 48 kHz -> 16 kHz capture + missing-model handling, single-instance focus, `WM_TRAY_SHUTDOWN` exit).

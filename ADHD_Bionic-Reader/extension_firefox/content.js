@@ -496,6 +496,7 @@ function removeADHDOverlays() {
 // ============================================================
 
 let readerModeOverlay = null;
+let readerKeydownHandler = null;
 
 function resolveReaderTheme(themeSetting) {
   if (themeSetting && themeSetting !== 'auto') {
@@ -801,15 +802,18 @@ function enableReaderMode() {
   toolbar.appendChild(divider2);
   toolbar.appendChild(closeBtn);
 
-  // Keyboard shortcut: Esc to exit
-  const handleKeydown = (e) => {
+  // Keyboard shortcut: Esc to exit (module-scoped so disableReaderMode always removes it)
+  if (readerKeydownHandler) {
+    window.removeEventListener('keydown', readerKeydownHandler);
+    readerKeydownHandler = null;
+  }
+  readerKeydownHandler = (e) => {
     if (e.key === 'Escape') {
       chrome.storage.sync.set({ readerModeEnabled: false });
       disableReaderMode();
-      window.removeEventListener('keydown', handleKeydown);
     }
   };
-  window.addEventListener('keydown', handleKeydown);
+  window.addEventListener('keydown', readerKeydownHandler);
 
   const articleWrapper = document.createElement('div');
   articleWrapper.className = 'reader-article';
@@ -832,6 +836,10 @@ function enableReaderMode() {
 }
 
 function disableReaderMode() {
+  if (readerKeydownHandler) {
+    window.removeEventListener('keydown', readerKeydownHandler);
+    readerKeydownHandler = null;
+  }
   if (!readerModeOverlay) return;
 
   Array.from(document.body.children).forEach(child => {

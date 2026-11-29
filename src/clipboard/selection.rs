@@ -8,10 +8,11 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C, VK_CONTROL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+
+use crate::input::injector::release_held_modifiers;
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -137,23 +138,11 @@ impl SelectionCapture {
             }
         }
 
-        // 1. Explicitly release all held modifier keys so the target app sees a clean Ctrl+C
-        let release_mods = [
-            Self::key_input(VK_LWIN, true, true),
-            Self::key_input(VK_RWIN, true, true),
-            Self::key_input(VK_LMENU, true, false),
-            Self::key_input(VK_RMENU, true, true),
-            Self::key_input(VK_LSHIFT, true, false),
-            Self::key_input(VK_RSHIFT, true, false),
-            Self::key_input(VK_LCONTROL, true, false),
-            Self::key_input(VK_RCONTROL, true, true),
-        ];
-        unsafe {
-            SendInput(&release_mods, std::mem::size_of::<INPUT>() as i32);
+        // 1. Explicitly release held modifier keys so the target app sees a clean Ctrl+C
+        if release_held_modifiers() {
+            // Brief settle delay so Windows / foreground app processes modifier releases
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-
-        // Brief settle delay so Windows / foreground app processes modifier releases
-        tokio::time::sleep(Duration::from_millis(25)).await;
 
         let seq_before = unsafe { GetClipboardSequenceNumber() };
 

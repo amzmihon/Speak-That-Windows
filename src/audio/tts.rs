@@ -90,16 +90,10 @@ impl TtsEngine {
 
             let dll_path = Self::find_onnxruntime_dll();
             info!("Initializing native ONNX Runtime from: {:?}", dll_path);
-            let env = match ort::init_from(&dll_path) {
-                Ok(builder) => match builder.with_name("SpeakThat").build() {
-                    Ok(e) => e,
-                    Err(err) => {
-                        error!("Failed to build ONNX Runtime environment: {err}");
-                        return;
-                    }
-                },
-                Err(e) => {
-                    error!("Failed to dynamically load onnxruntime.dll ({dll_path:?}): {e}");
+            let env = match crate::audio::ensure_ort_initialized(&dll_path) {
+                Ok(e) => e,
+                Err(err) => {
+                    error!("{err}");
                     return;
                 }
             };
@@ -228,7 +222,7 @@ impl TtsEngine {
                             is_paused_worker.store(false, Ordering::SeqCst);
                             let _ = sentence_tx_worker.send(String::new());
                             let _ = state_tx_worker.send(PlaybackState::Stopped);
-                            FloatingPillHud::hide();
+                            FloatingPillHud::hide_if_no_status();
                             notify_ui();
                         }
                     }
@@ -241,7 +235,7 @@ impl TtsEngine {
                         is_paused_worker.store(false, Ordering::SeqCst);
                         let _ = sentence_tx_worker.send(String::new());
                         let _ = state_tx_worker.send(PlaybackState::Stopped);
-                        FloatingPillHud::hide();
+                        FloatingPillHud::hide_if_no_status();
                         notify_ui();
                     }
                     TtsCommand::TogglePause => {
@@ -450,9 +444,14 @@ impl TtsEngine {
         self.is_paused.store(false, Ordering::SeqCst);
         let _ = self.sentence_tx.send(String::new());
         let _ = self.state_tx.send(PlaybackState::Stopped);
-        FloatingPillHud::hide();
+        FloatingPillHud::hide_if_no_status();
         self.request_ui_repaint();
         let _ = self.cmd_tx.send(TtsCommand::Stop);
+    }
+
+    /// Returns the currently configured TTS volume (0.0 to 2.0).
+    pub fn current_volume(&self) -> f32 {
+        f32::from_bits(self.volume_bits.load(Ordering::SeqCst))
     }
 
     /// Toggle pause / resume

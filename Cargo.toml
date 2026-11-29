@@ -1,6 +1,6 @@
 [package]
 name = "speakthat"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 authors = ["Abdullah Mohammad Zakaria <amzakariamehon@gmail.com>"]
 description = "Unified Windows Accessibility & Reading Suite: SpeakThat + Bionic Reader"
@@ -35,6 +35,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 eframe = { version = "0.27", default-features = false, features = ["default_fonts", "glow"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std"] }
 rodio = { version = "0.20", default-features = false }
+cpal = "0.15"
 flate2 = "1.0"
 
 [profile.release]

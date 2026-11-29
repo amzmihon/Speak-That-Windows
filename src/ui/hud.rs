@@ -1,16 +1,16 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
     DrawTextW, EndPaint, FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
     SetWindowRgn, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, HBRUSH,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FW_BOLD, FW_NORMAL, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetSystemMetrics, PostMessageW,
     RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, HWND_TOPMOST, MSG, SM_CXSCREEN,
     SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSW,
     WM_LBUTTONUP, WM_PAINT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -26,6 +26,7 @@ const WM_HUD_REFRESH: u32 = 0x8000 + 203;
 
 static HUD_HWND: AtomicIsize = AtomicIsize::new(0);
 static HUD_TTS: OnceLock<Arc<TtsEngine>> = OnceLock::new();
+static HUD_STATUS_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
 pub struct FloatingPillHud;
 
@@ -120,6 +121,43 @@ impl FloatingPillHud {
             }
         }
     }
+
+    /// Shows a status message pill (e.g., `"Listening..."` / `"Transcribing..."`) beside the cursor.
+    pub fn show_status(text: &str) {
+        if let Ok(mut guard) = HUD_STATUS_TEXT.lock() {
+            *guard = Some(text.to_string());
+        }
+        let mut pt = POINT { x: 200, y: 120 };
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        Self::show_at(pt.x, pt.y);
+    }
+
+    /// Clears status mode; refreshes playback pill if TTS is still active, otherwise hides the pill.
+    pub fn clear_status() {
+        if let Ok(mut guard) = HUD_STATUS_TEXT.lock() {
+            *guard = None;
+        }
+        let tts_active = HUD_TTS.get().map(|t| t.is_playing()).unwrap_or(false);
+        if tts_active {
+            Self::refresh();
+        } else {
+            Self::hide();
+        }
+    }
+
+    /// Hides playback HUD only when no STT status banner is actively displayed.
+    pub fn hide_if_no_status() {
+        let has_status = HUD_STATUS_TEXT
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|_| ()))
+            .is_some();
+        if !has_status {
+            Self::hide();
+        }
+    }
 }
 
 unsafe fn draw_hud(hwnd: HWND) {
@@ -185,6 +223,30 @@ unsafe fn draw_hud(hwnd: HWND) {
         DEFAULT_PITCH.0 as u32,
         w!("Segoe UI"),
     );
+
+    let status_override = HUD_STATUS_TEXT.lock().ok().and_then(|g| g.clone());
+    if let Some(status_text) = status_override {
+        let f_old = SelectObject(hdc, font_bold);
+        SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+        let mut txt_utf16: Vec<u16> = status_text.encode_utf16().collect();
+        let mut txt_rect = RECT {
+            left: 14,
+            top: 8,
+            right: HUD_W - 14,
+            bottom: HUD_H - 8,
+        };
+        DrawTextW(
+            hdc,
+            &mut txt_utf16,
+            &mut txt_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        SelectObject(hdc, f_old);
+        let _ = DeleteObject(font_regular);
+        let _ = DeleteObject(font_bold);
+        let _ = EndPaint(hwnd, &ps);
+        return;
+    }
 
     // Play/Pause button pill (x: 8..42, y: 8..38)
     let pp_brush = CreateSolidBrush(COLORREF(0x003D_3330));
@@ -319,12 +381,19 @@ unsafe extern "system" fn hud_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let click_x = (lparam.0 & 0xFFFF) as i16 as i32;
-            if let Some(tts) = HUD_TTS.get() {
-                if (8..=44).contains(&click_x) {
-                    tts.toggle_pause();
-                } else if (46..=118).contains(&click_x) {
-                    tts.stop();
+            let in_status_mode = HUD_STATUS_TEXT
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|_| ()))
+                .is_some();
+            if !in_status_mode {
+                let click_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                if let Some(tts) = HUD_TTS.get() {
+                    if (8..=44).contains(&click_x) {
+                        tts.toggle_pause();
+                    } else if (46..=118).contains(&click_x) {
+                        tts.stop();
+                    }
                 }
             }
             LRESULT(0)
